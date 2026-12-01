@@ -15,14 +15,15 @@ final class Subscriber
     public readonly Channel $queue;
 
     /**
-     * @param non-empty-list<string> $topicSelectors selectors from the "topic" query parameters
-     * @param list<string>|null $privateSelectors selectors the subscriber's JWT allows; null when anonymous
+     * @param non-empty-list<string|Selection> $topicSelectors selectors from the "topic" query parameters
+     * @param list<string|Selection>|null $privateSelectors selectors the subscriber's JWT allows; null when anonymous
      * @param positive-int $capacity updates buffered before the subscriber is dropped as too slow
      */
     public function __construct(
         public readonly array $topicSelectors,
         public readonly ?array $privateSelectors,
         int $capacity = 64,
+        public readonly ?int $expiresAt = null,
     ) {
         $this->queue = new Channel($capacity);
     }

@@ -6,9 +6,12 @@ namespace SwooleBundle\Mercure\Tests\Unit\Hub;
 
 use PHPUnit\Framework\TestCase;
 use SwooleBundle\Mercure\Hub\Broker;
+use SwooleBundle\Mercure\Hub\CacheHistory;
 use SwooleBundle\Mercure\Hub\Message;
 use SwooleBundle\Mercure\Hub\Subscriber;
-use SwooleBundle\Mercure\Hub\TopicMatcher;
+use Symfony\Component\Cache\Adapter\ArrayAdapter;
+use Symfony\Component\Lock\LockFactory;
+use Symfony\Component\Lock\Store\InMemoryStore;
 
 use function array_map;
 use function Swoole\Coroutine\run;
@@ -78,15 +81,31 @@ final class BrokerTest extends TestCase
 
     public function testHistoryReplaysAfterKnownId(): void
     {
-        $broker = new Broker(new TopicMatcher(), 2);
-        $broker->dispatch(new Message('1', ['/a'], ''));
-        $broker->dispatch(new Message('2', ['/a'], ''));
-        $broker->dispatch(new Message('3', ['/a'], ''));
+        $pool = new ArrayAdapter();
+        $locks = new LockFactory(new InMemoryStore());
+        $writer = new Broker(history: new CacheHistory($pool, $locks, 2));
+        foreach (['1', '2', '3'] as $id) {
+            $writer->recordPublication(new Message($id, ['/a'], ''));
+        }
+        $broker = new Broker(history: new CacheHistory($pool, $locks, 2));
 
         self::assertSame('3', $broker->lastEventId());
         self::assertSame(['3'], array_map(static fn(Message $m): string => $m->id, $broker->since('2') ?? []));
         self::assertNull($broker->since('1'), 'evicted from the bounded history');
         self::assertSame([], $broker->since('3'));
+        $pool->clear();
+        self::assertNull($broker->lastEventId());
+    }
+
+    public function testDefaultBrokerKeepsNoHistory(): void
+    {
+        $broker = new Broker();
+        $message = new Message('id', ['/a'], 'private', true);
+        $broker->recordPublication($message);
+        $broker->dispatch($message);
+
+        self::assertNull($broker->lastEventId());
+        self::assertNull($broker->since('id'));
     }
 
     public function testCloseAllEndsSubscriptions(): void

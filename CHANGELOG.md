@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Add Mercure 1.0 mode with OAuth access tokens, exact and URL Pattern matchers, protected resource metadata and replay cursors.
+- Retain event history only when the application provides a PSR-6 pool and a Symfony Lock factory.
+- Support credentialed CORS, asymmetric JWT verification, and HTTP publishing from CLI processes.
+- Run integration tests with Xdebug unloaded through `composer test`.
+
 ## 0.1.1
 
 - symfony/mercure-bundle integration targets 0.7+: hubs are recognised by their definition shape,

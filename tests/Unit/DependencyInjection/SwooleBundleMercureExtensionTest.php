@@ -10,7 +10,9 @@ use Swoole\Http\Request;
 use Swoole\Http\Response;
 use SwooleBundle\Mercure\DependencyInjection\Compiler\MercureBundleHubPass;
 use SwooleBundle\Mercure\DependencyInjection\SwooleBundleMercureExtension;
+use SwooleBundle\Mercure\Hub\ProtocolV1;
 use SwooleBundle\Mercure\Hub\SwooleHub;
+use SwooleBundle\Mercure\Hub\TopicMatcher;
 use SwooleBundle\Mercure\Security\Authorizer;
 use SwooleBundle\Mercure\Swoole\HubLifecycle;
 use SwooleBundle\Mercure\Swoole\HubRequestHandler;
@@ -89,7 +91,35 @@ final class SwooleBundleMercureExtensionTest extends TestCase
         self::assertSame(['/payments/1'], (new Authorizer(self::SECRET))->authorize($token)->subscribe);
     }
 
-    public function testRefusesMercureBundleHubsSpeakingProtocol10(): void
+    public function testReplacesMercure10HubAndAcceptsItsTokens(): void
+    {
+        $resource = 'https://hub.example/.well-known/mercure';
+        $container = $this->container();
+        $this->loadMercureBundle($container, '1.0', $resource);
+        (new SwooleBundleMercureExtension())->load([[
+            'enabled' => true,
+            'protocol_version' => '1.0',
+            'resource' => $resource,
+            'jwt' => ['secret' => self::SECRET, 'issuer' => 'app'],
+        ]], $container);
+        $container->addCompilerPass(new MercureBundleHubPass());
+        $container->addCompilerPass(new PublicHubAliasPass());
+        $container->compile();
+
+        $hub = $container->get(HubInterface::class);
+        self::assertInstanceOf(SwooleHub::class, $hub);
+        self::assertSame(ProtocolVersion::V1, $hub->getProtocolVersion());
+        self::assertSame('__Secure-mercure_access_token', $hub->getCookieName());
+        self::assertSame($resource, $hub->getPublicUrl());
+
+        $factory = $hub->getFactory();
+        self::assertNotNull($factory);
+        $token = $factory->create([new Grant([Grant::ACTION_SUBSCRIBE], ['/payments/1'])]);
+        $claims = (new Authorizer(self::SECRET, protocolV1: new ProtocolV1($resource, 'app')))->authorize($token);
+        self::assertTrue((new TopicMatcher())->matchesAny(['/payments/1'], $claims->subscribe));
+    }
+
+    public function testRefusesMismatchedHubProtocol(): void
     {
         $container = $this->container();
         $this->loadMercureBundle($container, '1.0');
@@ -97,18 +127,18 @@ final class SwooleBundleMercureExtensionTest extends TestCase
         $container->addCompilerPass(new MercureBundleHubPass());
 
         $this->expectException(LogicException::class);
-        $this->expectExceptionMessage("protocol_version: '0.x'");
+        $this->expectExceptionMessage('the same protocol_version');
 
         $container->compile();
     }
 
-    private function loadMercureBundle(ContainerBuilder $container, string $protocol): void
+    private function loadMercureBundle(ContainerBuilder $container, string $protocol, string $publicUrl = '/.well-known/mercure'): void
     {
         (new MercureExtension())->load([[
             'hubs' => [
                 'default' => [
                     'url' => 'http://localhost/.well-known/mercure',
-                    'public_url' => '/.well-known/mercure',
+                    'public_url' => $publicUrl,
                     'protocol_version' => $protocol,
                     'jwt' => [
                         'secret' => self::SECRET,

@@ -22,13 +22,17 @@
     "require": {
         "php": "^8.3",
         "ext-swoole": "*",
+        "bentools/url-pattern": "^1.0",
         "lcobucci/jwt": "^5.3",
+        "league/uri-polyfill": "^7.8",
+        "psr/cache": "^2.0 || ^3.0",
         "psr/log": "^3.0",
         "swoole-bundle/swoole-bundle": ">0.33 <1.0",
         "symfony/config": ">=7.4 <9.0",
         "symfony/dependency-injection": ">=7.4 <9.0",
         "symfony/event-dispatcher": ">=7.4 <9.0",
         "symfony/http-kernel": ">=7.4 <9.0",
+        "symfony/lock": ">=7.4 <9.0",
         "symfony/mercure": "^0.10"
     },
     "require-dev": {
@@ -45,7 +49,6 @@
         "symfony/mercure-bundle": "<0.7"
     },
     "suggest": {
-        "ext-pdo_sqlite": "Persistent event replay when history_path is configured",
         "symfony/mercure-bundle": "Twig mercure() helper and authorization cookies; its hubs are decorated so publish() stays in-process"
     },
     "autoload": {

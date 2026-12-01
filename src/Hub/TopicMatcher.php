@@ -40,13 +40,13 @@ final class TopicMatcher
 
     /**
      * @param iterable<string> $topics
-     * @param iterable<string> $selectors
+     * @param iterable<string|Selection> $selectors
      */
     public function matchesAny(iterable $topics, iterable $selectors): bool
     {
         foreach ($topics as $topic) {
             foreach ($selectors as $selector) {
-                if ($this->matches($topic, $selector)) {
+                if ($selector instanceof Selection ? $selector->matches($topic) : $this->matches($topic, $selector)) {
                     return true;
                 }
             }

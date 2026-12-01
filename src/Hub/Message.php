@@ -32,6 +32,9 @@ use const JSON_THROW_ON_ERROR;
  */
 final readonly class Message
 {
+    /** Identifies one delivery even if the publisher reuses a public event ID. */
+    public string $deliveryId;
+
     /**
      * @param non-empty-list<string> $topics the first topic is the canonical one, the rest are alternates
      */
@@ -42,7 +45,10 @@ final readonly class Message
         public bool $private = false,
         public ?string $type = null,
         public ?int $retry = null,
-    ) {}
+        ?string $deliveryId = null,
+    ) {
+        $this->deliveryId = $deliveryId ?? bin2hex(random_bytes(16));
+    }
 
     public static function fromUpdate(Update $update): self
     {
@@ -104,6 +110,7 @@ final readonly class Message
 
         $type = $raw['type'] ?? null;
         $retry = $raw['retry'] ?? null;
+        $deliveryId = $raw['delivery_id'] ?? null;
 
         return new self(
             $raw['id'],
@@ -112,6 +119,7 @@ final readonly class Message
             $raw['private'],
             is_string($type) ? $type : null,
             is_int($retry) ? $retry : null,
+            is_string($deliveryId) ? $deliveryId : null,
         );
     }
 
@@ -119,6 +127,7 @@ final readonly class Message
     {
         return json_encode([
             'id' => $this->id,
+            'delivery_id' => $this->deliveryId,
             'topics' => $this->topics,
             'data' => $this->data,
             'private' => $this->private,

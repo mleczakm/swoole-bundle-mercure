@@ -38,15 +38,14 @@ swoole_bundle_mercure:
     allowed_origins: []                  # exact additional browser origins allowed to use credentials
     anonymous: true                      # subscribers without a JWT get public updates only
     heartbeat: 15                        # seconds between keep-alive comments
-    history_size: 100                    # per-worker replay buffer for Last-Event-ID
     subscriber_buffer: 64                # queued updates before a slow client is dropped
     publish_endpoint: false              # accept POSTed updates (publisher JWT) from other processes
 ```
 
 ### With symfony/mercure-bundle (recommended)
 
-Keep your `mercure:` configuration (mercure-bundle 0.7+) with `protocol_version: '0.x'`; every hub
-it registers is replaced with the embedded one, keeping its `public_url`, JWT factory and cookie name.
+Set the same protocol version in the embedded hub and in mercure-bundle 0.7+. The hub keeps the
+public URL and JWT factory from mercure-bundle. Set custom cookie names in both configurations.
 The Twig `mercure()` helper, the authorization cookie, `Discovery` and the Messenger `Update`
 handler all keep working:
 
@@ -56,7 +55,7 @@ mercure:
         default:
             url: 'http://localhost/.well-known/mercure'   # unused, publish() is in-process
             public_url: /.well-known/mercure                # same origin: no CORS, cookies just work
-            protocol_version: '0.x'                         # the protocol the embedded hub speaks
+            protocol_version: '0.x'                         # match swoole_bundle_mercure.protocol_version
             jwt:
                 secret: '%env(MERCURE_JWT_SECRET)%'
                 publish: '*'
@@ -81,8 +80,8 @@ const source = new EventSource(element.dataset.hub);
 source.onmessage = (event) => { /* ... */ };
 ```
 
-Topic selectors may be `*`, exact topics or RFC 6570 URI templates (`/books/{id}`). Private
-updates reach a subscriber only when its JWT (`Authorization: Bearer`, the `mercureAuthorization`
+Legacy topic selectors may be `*`, exact topics or RFC 6570 URI templates (`/books/{id}`). Private
+updates in legacy mode reach a subscriber only when its JWT (`Authorization: Bearer`, the `mercureAuthorization`
 cookie, or the `authorization` query parameter) lists a matching selector under
 `mercure.subscribe`.
 
@@ -90,24 +89,84 @@ cookie, or the `authorization` query parameter) lists a matching selector under
 
 - **Workers:** the publishing HTTP worker dispatches to its own subscribers and pipes the update to
   every other HTTP worker with `Server::sendMessage()`. Updates published from task workers
-  (Messenger on `swoole://task`) are piped to all HTTP workers. Each worker keeps the full history.
+  (Messenger on `swoole://task`) are piped to all HTTP workers.
 - **Lifecycle:** the pipe callback is registered by a server configurator before fork; on worker
   stop/exit every stream is closed so a reload never waits for `max_wait_time`.
 - **Back-pressure:** each subscriber has a bounded queue; a client that cannot keep up is
-  disconnected and catches up through `Last-Event-ID` when EventSource reconnects.
+  disconnected. Clients can request replay on reconnect when the application configures a history pool.
 - **Heartbeat:** an idle stream gets a `:` comment every `heartbeat` seconds, which keeps proxies
   from timing it out and detects vanished clients. Responses carry `X-Accel-Buffering: no`.
 
-## Protocol support
+## Mercure 1.0
 
-- Legacy (pre-1.0) Mercure protocol: `topic` query parameters, the `mercure` JWT claim, the
-  `mercureAuthorization` cookie. The 1.0 protocol (`match` parameters, `authorization_details`)
-  is not implemented yet.
-- No subscriptions API or subscription events.
+To switch from legacy mode, set `protocol_version: '1.0'` on both the embedded hub and the
+mercure-bundle hub. Use the same HTTPS URL for the embedded hub's `resource` and the Symfony
+hub's `public_url`. The hub uses it as the token audience and as the base for relative URL patterns.
+Serve the endpoint through HTTPS, including when a reverse proxy terminates TLS.
+
+```yaml
+swoole_bundle_mercure:
+    enabled: true
+    protocol_version: '1.0'
+    resource: 'https://app.example/.well-known/mercure'
+    jwt:
+        secret: '%env(MERCURE_JWT_SECRET)%'
+        issuer: 'https://app.example'
+        algorithm: hmac.sha256
+
+mercure:
+    hubs:
+        default:
+            url: 'https://app.example/.well-known/mercure'
+            public_url: 'https://app.example/.well-known/mercure'
+            protocol_version: '1.0'
+            jwt:
+                secret: '%env(MERCURE_JWT_SECRET)%'
+                claims:
+                    iss: 'https://app.example'
+                    sub: 'application'
+                    client_id: 'application'
+```
+
+With Mercure 1.0, use `match` or `match_exact` for exact subscriptions and `match_urlpattern`
+for WHATWG URL Patterns such as `/books/:id`. The hub accepts `*` for all topics and rejects
+regular expression groups in URL Patterns. OAuth access tokens use a trusted key, an explicit
+algorithm, the configured issuer and audience, an expiry, and `authorization_details` grants.
+Clients can use a Bearer header or the `__Secure-mercure_access_token` cookie. The hub closes
+authorized streams at token expiry. Cookie-authenticated POST requests require a same-origin
+`Origin` or `Referer` header.
+
+The hub serves OAuth protected resource metadata at
+`/.well-known/oauth-protected-resource/.well-known/mercure` for the default path. Verify RSA and
+ECDSA tokens with the PEM public key in `jwt.secret`. EdDSA verification uses a base64-encoded
+Ed25519 public key and `jwt.algorithm: eddsa`.
+
+This implementation covers subscriptions, publication, authorization, metadata and replay.
+The optional active-subscriptions API and its lifecycle events are outside the current feature set.
+
+## Optional replay through a Symfony cache pool
+
+Live delivery works by default with no stored event history. To enable replay, supply a dedicated
+PSR-6 pool and a Symfony Lock factory owned by the application.
+
+```yaml
+swoole_bundle_mercure:
+    history_pool: cache.mercure_history
+    history_lock_factory: lock.factory
+    history_size: 100
+```
+
+Configure `cache.mercure_history` as a Symfony cache pool and use a lock backend shared by all
+processes that write to it. A Redis pool and a Redis-backed lock are suitable when several hosts
+share history. Replay across restarts depends on the configured pool's persistence and expiry.
+Set `history_size: 0` to disable replay.
+
+In Mercure 1.0, clients send `Last-Event-ID` or `last_event_id` and can read the replay position
+from `Mercure-Last-Event-ID`. A missing cursor in the cache yields `earliest`, which lets clients
+detect that they need to fetch their current resource state.
 
 ## Deployment
 
-- For restart-safe replay, set `history_path` to a writable SQLite file on a persistent volume and install `pdo_sqlite`. All workers read the same bounded history. A cursor older than the retention window requires an application refresh.
 - To publish from cron or CLI, enable `publish_endpoint` and set the mercure-bundle `url` to the reachable internal hub URL. The same `HubInterface::publish()` call then uses the configured publisher JWT and HTTP client outside Swoole workers.
 - Updates are delivered when `publish()` is called. Publish after your transaction commits (e.g.
   from a message dispatched with `DispatchAfterCurrentBusStamp`) so subscribers that re-fetch see

@@ -18,7 +18,7 @@ use function urldecode;
 final class QueryString
 {
     /**
-     * @return array<string, list<string>>
+     * @return array<array-key, list<string>>
      */
     public static function parse(string $query): array
     {

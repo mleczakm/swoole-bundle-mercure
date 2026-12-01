@@ -7,26 +7,39 @@ namespace SwooleBundle\Mercure\Tests\Unit\Swoole;
 use PHPUnit\Framework\TestCase;
 use SwooleBundle\Mercure\Hub\Broker;
 use SwooleBundle\Mercure\Hub\Message;
+use SwooleBundle\Mercure\Hub\Subscriber;
 use SwooleBundle\Mercure\Swoole\SwooleBroadcaster;
+
+use function Swoole\Coroutine\run;
 
 final class SwooleBroadcasterTest extends TestCase
 {
     public function testWithoutServerDispatchesLocally(): void
     {
-        $broker = new Broker();
+        run(static function (): void {
+            $broker = new Broker();
+            $subscriber = new Subscriber(['/a'], null);
+            $broker->subscribe($subscriber);
+            $message = new Message('1', ['/a'], '');
 
-        (new SwooleBroadcaster($broker))->broadcast(new Message('1', ['/a'], ''));
+            (new SwooleBroadcaster($broker))->broadcast($message);
 
-        self::assertSame('1', $broker->lastEventId());
+            self::assertSame($message, $subscriber->queue->pop(0.01));
+        });
     }
 
     public function testReceivesOwnPipeMessages(): void
     {
-        $broker = new Broker();
-        $broadcaster = new SwooleBroadcaster($broker);
+        run(static function (): void {
+            $broker = new Broker();
+            $subscriber = new Subscriber(['/a'], null);
+            $broker->subscribe($subscriber);
+            $broadcaster = new SwooleBroadcaster($broker);
+            $message = new Message('7', ['/a'], 'x');
 
-        self::assertTrue($broadcaster->receive(SwooleBroadcaster::PIPE_PREFIX . (new Message('7', ['/a'], 'x'))->toJson()));
-        self::assertSame('7', $broker->lastEventId());
+            self::assertTrue($broadcaster->receive(SwooleBroadcaster::PIPE_PREFIX . $message->toJson()));
+            self::assertEquals($message, $subscriber->queue->pop(0.01));
+        });
     }
 
     public function testIgnoresForeignPipeMessages(): void

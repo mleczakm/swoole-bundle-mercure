@@ -12,8 +12,7 @@ use Symfony\Component\Mercure\Update;
 
 /**
  * symfony/mercure hub backed by the embedded broker: publish() is an in-process call, no
- * HTTP round-trip and no publisher JWT. Speaks the legacy (0.x) protocol - "topic" query
- * parameters, the "mercure" JWT claim and the "mercureAuthorization" cookie.
+ * HTTP round-trip and no publisher JWT for updates published in the server.
  */
 final readonly class SwooleHub implements HubInterface
 {
@@ -21,8 +20,9 @@ final readonly class SwooleHub implements HubInterface
         private Broadcaster $broadcaster,
         private string $publicUrl,
         private ?TokenFactoryInterface $tokenFactory = null,
-        private string $cookieName = 'mercureAuthorization',
+        private ?string $cookieName = null,
         private ?HubInterface $remotePublisher = null,
+        private ?ProtocolV1 $protocolV1 = null,
     ) {}
 
     public function getPublicUrl(): string
@@ -42,6 +42,7 @@ final readonly class SwooleHub implements HubInterface
         }
 
         $message = Message::fromUpdate($update);
+        $this->protocolV1?->validatePublication($message);
         $this->broadcaster->broadcast($message);
 
         return $message->id;
@@ -49,11 +50,11 @@ final readonly class SwooleHub implements HubInterface
 
     public function getProtocolVersion(): ProtocolVersion
     {
-        return ProtocolVersion::Legacy;
+        return $this->protocolV1 === null ? ProtocolVersion::Legacy : ProtocolVersion::V1;
     }
 
     public function getCookieName(): string
     {
-        return $this->cookieName;
+        return $this->cookieName ?? $this->getProtocolVersion()->getDefaultCookieName();
     }
 }

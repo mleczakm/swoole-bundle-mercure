@@ -6,6 +6,7 @@ namespace SwooleBundle\Mercure\DependencyInjection\Compiler;
 
 use LogicException;
 use SwooleBundle\Mercure\Hub\Broadcaster;
+use SwooleBundle\Mercure\Hub\ProtocolV1;
 use SwooleBundle\Mercure\Hub\SwooleHub;
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
@@ -14,7 +15,6 @@ use Symfony\Component\DependencyInjection\Reference;
 use Symfony\Component\Mercure\HubInterface;
 use Symfony\Component\Mercure\ProtocolVersion;
 
-use function is_string;
 use function sprintf;
 
 /**
@@ -22,11 +22,11 @@ use function sprintf;
  * hub, keeping its public URL, JWT factory and cookie name. The bundle's Twig mercure() helper,
  * authorization cookie, Discovery and Messenger handler then all work against it unchanged.
  *
- * The embedded hub speaks the legacy protocol, so the replaced hubs must be configured with
- * `protocol_version: '0.x'` - otherwise their factory would mint 1.0 tokens the hub can't read.
+ * The embedded endpoint and the Symfony hub must use the same protocol and cookie name.
  */
 final class MercureBundleHubPass implements CompilerPassInterface
 {
+    public const string PARAMETER_VERSION = 'swoole_bundle_mercure.protocol_version';
     public const string PARAMETER_HTTP_PUBLISH = 'swoole_bundle_mercure.publish_endpoint';
     public const string PARAMETER_ENABLED = 'swoole_bundle_mercure.replace_mercure_bundle_hubs';
     public const string PARAMETER_COOKIE_NAME = 'swoole_bundle_mercure.cookie_name';
@@ -68,22 +68,24 @@ final class MercureBundleHubPass implements CompilerPassInterface
                 continue;
             }
 
-            if ($protocol !== ProtocolVersion::Legacy) {
-                throw new LogicException(sprintf(
-                    'The embedded Mercure hub speaks the legacy protocol: set "protocol_version: \'0.x\'" on the '
-                    . 'mercure-bundle hub "%s", or disable swoole_bundle_mercure.replace_mercure_bundle_hubs.',
-                    $id,
-                ));
+            $version = $container->getParameter(self::PARAMETER_VERSION);
+            if ($protocol !== $version) {
+                throw new LogicException(sprintf('The Mercure hub "%s" must use the same protocol_version as swoole_bundle_mercure.', $id));
             }
 
-            $cookieName = $arguments[self::COOKIE_NAME] ?? null;
+            $cookieName = $container->getParameter(self::PARAMETER_COOKIE_NAME);
+            $hubCookie = $arguments[self::COOKIE_NAME] ?? null;
+            if ($hubCookie !== null && $hubCookie !== $cookieName
+                && !($protocol === ProtocolVersion::V1 && $hubCookie === 'mercure_access_token')) {
+                throw new LogicException(sprintf('The Mercure hub "%s" must use the same cookie_name as swoole_bundle_mercure.', $id));
+            }
+
             $replacement = (new Definition(SwooleHub::class))
                 ->setArgument('$broadcaster', new Reference(Broadcaster::class))
                 ->setArgument('$publicUrl', $arguments[self::PUBLIC_URL] ?? $arguments[self::URL] ?? '')
                 ->setArgument('$tokenFactory', $arguments[self::TOKEN_FACTORY] ?? null)
-                ->setArgument('$cookieName', is_string($cookieName)
-                    ? $cookieName
-                    : $container->getParameter(self::PARAMETER_COOKIE_NAME));
+                ->setArgument('$cookieName', $cookieName)
+                ->setArgument('$protocolV1', $version === ProtocolVersion::V1 ? new Reference(ProtocolV1::class) : null);
 
             if ($container->getParameter(self::PARAMETER_HTTP_PUBLISH)) {
                 $remoteId = $id . '.remote_publisher';

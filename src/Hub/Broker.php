@@ -7,58 +7,39 @@ namespace SwooleBundle\Mercure\Hub;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 use Swoole\Coroutine;
+use Throwable;
 
-use function array_shift;
 use function array_slice;
 use function count;
 use function spl_object_id;
 
-/**
- * Per-worker fan-out: the subscribers connected to this worker, and a bounded history of
- * recent updates for reconnecting clients (Last-Event-ID).
- *
- * Every HTTP worker receives every update (see {@see \SwooleBundle\Mercure\Swoole\SwooleBroadcaster}),
- * so each worker's history is complete on its own and no shared memory is needed.
- */
+/** Fans out updates to connections held by this worker. Replay is optional and application-backed. */
 final class Broker
 {
     /** @var array<int, Subscriber> */
     private array $subscribers = [];
 
-    /** @var list<Message> */
-    private array $history = [];
-
-    private readonly ?SqliteHistory $disk;
-
     private readonly LoggerInterface $logger;
 
-    /**
-     * @param int<0, max> $historySize
-     */
     public function __construct(
         private readonly TopicMatcher $matcher = new TopicMatcher(),
-        private readonly int $historySize = 100,
         ?LoggerInterface $logger = null,
-        ?string $historyPath = null,
+        private readonly ?CacheHistory $history = null,
     ) {
-        $this->disk = $historyPath !== null && $historySize > 0 ? new SqliteHistory($historyPath, $historySize) : null;
         $this->logger = $logger ?? new NullLogger();
     }
 
     public function recordPublication(Message $message): void
     {
-        $this->disk?->append($message);
+        try {
+            $this->history?->append($message);
+        } catch (Throwable $exception) {
+            $this->logger->warning('Mercure history write failed.', ['exception' => $exception]);
+        }
     }
 
     public function dispatch(Message $message): void
     {
-        if ($this->disk === null && $this->historySize > 0) {
-            $this->history[] = $message;
-            if (count($this->history) > $this->historySize) {
-                array_shift($this->history);
-            }
-        }
-
         if ($this->subscribers === []) {
             return;
         }
@@ -92,28 +73,41 @@ final class Broker
      */
     public function since(string $lastEventId): ?array
     {
-        if ($this->disk !== null) {
-            return $this->disk->since($lastEventId);
-        }
-
-        foreach ($this->history as $index => $message) {
-            if ($message->id === $lastEventId) {
-                return array_slice($this->history, $index + 1);
-            }
-        }
-
-        return null;
+        return $this->replay($lastEventId)[0];
     }
 
     public function lastEventId(): ?string
     {
-        if ($this->disk !== null) {
-            return $this->disk->lastId();
+        return $this->replay(null)[1];
+    }
+
+    /**
+     * Read the replay and its cursor from one cache snapshot.
+     *
+     * @return array{list<Message>|null, string|null}
+     */
+    public function replay(?string $lastEventId, bool $fromEarliest = false): array
+    {
+        try {
+            $history = $this->history?->messages() ?? [];
+        } catch (Throwable $exception) {
+            $this->logger->warning('Mercure history read failed.', ['exception' => $exception]);
+            $history = [];
         }
 
-        $last = $this->history[count($this->history) - 1] ?? null;
+        $lastKnown = ($history[count($history) - 1] ?? null)?->id;
+        if ($fromEarliest) {
+            return [$history, $lastKnown];
+        }
+        if ($lastEventId !== null) {
+            foreach ($history as $index => $message) {
+                if ($message->id === $lastEventId) {
+                    return [array_slice($history, $index + 1), $lastKnown];
+                }
+            }
+        }
 
-        return $last?->id;
+        return [null, $lastKnown];
     }
 
     public function subscriberCount(): int

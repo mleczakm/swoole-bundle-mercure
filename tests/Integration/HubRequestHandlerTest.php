@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace SwooleBundle\Mercure\Tests\Integration;
 
 use Closure;
+use DateTimeImmutable;
 use PHPUnit\Framework\TestCase;
 use Swoole\Coroutine;
 use Swoole\Coroutine\Client;
@@ -12,12 +13,20 @@ use Swoole\Coroutine\Http\Server;
 use Swoole\Http\Request;
 use Swoole\Http\Response;
 use SwooleBundle\Mercure\Hub\Broker;
+use SwooleBundle\Mercure\Hub\CacheHistory;
+use SwooleBundle\Mercure\Hub\ProtocolV1;
 use SwooleBundle\Mercure\Hub\SwooleHub;
 use SwooleBundle\Mercure\Security\Authorizer;
 use SwooleBundle\Mercure\Swoole\HubRequestHandler;
 use SwooleBundle\Mercure\Swoole\SwooleBroadcaster;
 use SwooleBundle\Mercure\Tests\Unit\Security\AuthorizerTest;
 use SwooleBundle\SwooleBundle\Server\RequestHandler\RequestHandler;
+use Symfony\Component\Cache\Adapter\ArrayAdapter;
+use Symfony\Component\Lock\LockFactory;
+use Symfony\Component\Lock\Store\InMemoryStore;
+use Symfony\Component\Mercure\Jwt\Grant;
+use Symfony\Component\Mercure\Jwt\LcobucciFactory;
+use Symfony\Component\Mercure\ProtocolVersion;
 use Symfony\Component\Mercure\Update;
 use Throwable;
 
@@ -39,6 +48,107 @@ use const SWOOLE_SOCK_TCP;
 final class HubRequestHandlerTest extends TestCase
 {
     private const string SECRET = 'a-very-long-secret-for-hmac-sha256-tokens!';
+
+    private const string RESOURCE = 'https://hub.example/.well-known/mercure';
+    private const string ISSUER = 'https://auth.example';
+
+    public function testV1AdvertisesItsProtectedResource(): void
+    {
+        $response = $this->scenario(static fn(int $port): string => self::request(
+            $port,
+            "GET /.well-known/oauth-protected-resource/.well-known/mercure HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n",
+        ), v1: true);
+        $body = explode("\r\n\r\n", $response, 2)[1];
+
+        self::assertStringStartsWith('HTTP/1.1 200', $response);
+        self::assertSame(self::RESOURCE, json_decode($body, true)['resource']);
+    }
+
+    public function testV1ReplaysOnlyAuthorizedEventsAndUsesTheHeaderCursor(): void
+    {
+        $stream = $this->scenario(static function (int $port, SwooleHub $hub): string {
+            $token = self::v1Token([new Grant(['subscribe'], ['exact' => ['/books/1', '/books/4']])]);
+            $hub->publish(new Update('/books/1', 'before cursor', true, 'e1'));
+            $hub->publish(new Update('/books/2', 'another reader', true, 'e2'));
+            $hub->publish(new Update('/books/3', 'public after cursor', false, 'e3'));
+            $hub->publish(new Update('/books/4', 'private after cursor', true, 'e4'));
+
+            $client = self::open($port, "GET /.well-known/mercure?match_urlpattern=%2Fbooks%2F%3Aid&last_event_id=e4 HTTP/1.1\r\nHost: t\r\nLast-Event-ID: e1\r\nCookie: __Secure-mercure_access_token={$token}\r\n\r\n");
+
+            return self::readUntil($client, 'private after cursor');
+        }, v1: true, replay: true);
+
+        self::assertStringContainsStringIgnoringCase('Mercure-Last-Event-ID: e2', $stream);
+        self::assertStringContainsString('public after cursor', $stream);
+        self::assertStringContainsString('private after cursor', $stream);
+        self::assertStringNotContainsString('before cursor', $stream);
+        self::assertStringNotContainsString('another reader', $stream);
+    }
+
+    public function testV1SignalsReplayGapAndRejectsLegacyMatchers(): void
+    {
+        [$gap, $badMatcher, $queryToken, $literal] = $this->scenario(static function (int $port, SwooleHub $hub): array {
+            $gap = self::open($port, "GET /.well-known/mercure?match=%2Fa&last_event_id=expired HTTP/1.1\r\nHost: t\r\n\r\n");
+            $response = self::readUntil($gap, ":\n\n");
+            $gap->close();
+            $literal = self::open($port, "GET /.well-known/mercure?match_exact=%2Fbooks%2F%7Bid%7D HTTP/1.1\r\nHost: t\r\n\r\n");
+            self::readUntil($literal, ":\n\n");
+            $hub->publish(new Update('/books/1', 'template interpretation'));
+            $hub->publish(new Update('/books/{id}', 'literal match'));
+
+            return [
+                $response,
+                self::request($port, "GET /.well-known/mercure?topic=%2Fa HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"),
+                self::request($port, "GET /.well-known/mercure?match=%2Fa&access_token=invalid HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"),
+                self::readUntil($literal, 'literal match'),
+            ];
+        }, v1: true);
+
+        self::assertStringContainsStringIgnoringCase('Mercure-Last-Event-ID: earliest', $gap);
+        self::assertStringStartsWith('HTTP/1.1 400', $badMatcher);
+        self::assertStringStartsWith('HTTP/1.1 400', $queryToken);
+        self::assertStringNotContainsString('template interpretation', $literal);
+    }
+
+    public function testV1PublisherScopeAndReservedNamespace(): void
+    {
+        [$success, $denied, $reserved, $wrongAudience] = $this->scenario(static function (int $port): array {
+            $grant = new Grant(['publish'], ['urlpattern' => ['/books/:id']]);
+            $token = self::v1Token([$grant]);
+            $post = static function (string $body, string $authorization) use ($port): string {
+                return self::request($port, "POST /.well-known/mercure HTTP/1.1\r\nHost: t\r\nAuthorization: bearer {$authorization}\r\n"
+                    . "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: " . strlen($body) . "\r\nConnection: close\r\n\r\n{$body}");
+            };
+
+            return [
+                $post('topic=/books/4&id=e4', $token),
+                $post('topic=/books/4&topic=/other', $token),
+                $post('topic=/.well-known/%256dercure/subscriptions', $token),
+                $post('topic=/books/4', self::v1Token([$grant], 'https://other.example')),
+            ];
+        }, publishEndpoint: true, v1: true);
+
+        self::assertStringStartsWith('HTTP/1.1 200', $success);
+        self::assertStringEndsWith('e4', $success);
+        self::assertStringStartsWith('HTTP/1.1 403', $denied);
+        self::assertStringContainsStringIgnoringCase('WWW-Authenticate: Bearer error="insufficient_scope"', $denied);
+        self::assertStringStartsWith('HTTP/1.1 400', $reserved);
+        self::assertStringStartsWith('HTTP/1.1 401', $wrongAudience);
+        self::assertStringContainsStringIgnoringCase('WWW-Authenticate: Bearer error="invalid_token"', $wrongAudience);
+    }
+
+    public function testV1ClosesIdleStreamAtExpiry(): void
+    {
+        $closed = $this->scenario(static function (int $port): bool {
+            $token = self::v1Token([new Grant(['subscribe'], ['/a'])], expiry: new DateTimeImmutable('+2 seconds'));
+            $client = self::open($port, "GET /.well-known/mercure?match=%2Fa HTTP/1.1\r\nHost: t\r\nAuthorization: Bearer {$token}\r\n\r\n");
+            self::readUntil($client, ":\n\n");
+
+            return str_contains((string) $client->recv(3), "0\r\n\r\n");
+        }, v1: true);
+
+        self::assertTrue($closed);
+    }
 
     public function testDelegatesOtherPaths(): void
     {
@@ -123,7 +233,7 @@ final class HubRequestHandlerTest extends TestCase
             $client = self::open($port, "GET /.well-known/mercure?topic=%2Fa HTTP/1.1\r\nHost: t\r\nLast-Event-ID: e1\r\n\r\n");
 
             return self::readUntil($client, 'second');
-        });
+        }, replay: true);
 
         self::assertStringContainsStringIgnoringCase('Last-Event-ID: e2', $stream);
         self::assertStringContainsString('data: second', $stream);
@@ -156,7 +266,7 @@ final class HubRequestHandlerTest extends TestCase
                 $post('topic=%2Fauthors%2F1&data=hello'),
                 $broker,
             ];
-        }, publishEndpoint: true);
+        }, publishEndpoint: true, replay: true);
 
         self::assertStringStartsWith('HTTP/1.1 200', $ok);
         self::assertStringEndsWith('p1', $ok);
@@ -174,6 +284,20 @@ final class HubRequestHandlerTest extends TestCase
         self::assertStringStartsWith('HTTP/1.1 405', $response);
     }
 
+    /** @param list<Grant> $grants */
+    private static function v1Token(array $grants, string $audience = self::RESOURCE, ?DateTimeImmutable $expiry = null): string
+    {
+        $factory = new LcobucciFactory(self::SECRET, protocolVersion: ProtocolVersion::V1);
+
+        return $factory->create($grants, [
+            'iss' => self::ISSUER,
+            'aud' => $audience,
+            'sub' => 'reader',
+            'client_id' => 'client',
+            'exp' => $expiry ?? new DateTimeImmutable('+5 minutes'),
+        ]);
+    }
+
     /**
      * @template T
      *
@@ -181,13 +305,15 @@ final class HubRequestHandlerTest extends TestCase
      *
      * @return T
      */
-    private function scenario(Closure $test, float $heartbeat = 5, bool $publishEndpoint = false): mixed
+    private function scenario(Closure $test, float $heartbeat = 5, bool $publishEndpoint = false, bool $v1 = false, bool $replay = false): mixed
     {
         $result = null;
         $failure = null;
 
-        run(static function () use ($test, $heartbeat, $publishEndpoint, &$result, &$failure): void {
-            $broker = new Broker();
+        run(static function () use ($test, $heartbeat, $publishEndpoint, $v1, $replay, &$result, &$failure): void {
+            $protocol = $v1 ? new ProtocolV1(self::RESOURCE, self::ISSUER) : null;
+            $history = $replay ? new CacheHistory(new ArrayAdapter(), new LockFactory(new InMemoryStore()), 10) : null;
+            $broker = new Broker(history: $history);
             $broadcaster = new SwooleBroadcaster($broker);
             $handler = new HubRequestHandler(
                 new class implements RequestHandler {
@@ -198,10 +324,12 @@ final class HubRequestHandlerTest extends TestCase
                 },
                 $broker,
                 $broadcaster,
-                new Authorizer(self::SECRET),
+                new Authorizer(self::SECRET, protocolV1: $protocol),
+                cookieName: $v1 ? '__Secure-mercure_access_token' : 'mercureAuthorization',
                 publishEndpoint: $publishEndpoint,
                 heartbeatSeconds: $heartbeat,
                 allowedOrigins: ['https://client.example'],
+                protocolV1: $protocol,
             );
 
             $server = new Server('127.0.0.1', 0);
@@ -209,7 +337,7 @@ final class HubRequestHandlerTest extends TestCase
             Coroutine::create(static fn() => $server->start());
 
             try {
-                $result = $test($server->port, new SwooleHub($broadcaster, '/.well-known/mercure'), $broker);
+                $result = $test($server->port, new SwooleHub($broadcaster, '/.well-known/mercure', protocolV1: $protocol), $broker);
             } catch (Throwable $e) {
                 $failure = $e;
             } finally {
