@@ -61,7 +61,8 @@ mercure:
                 publish: '*'
 ```
 
-Use the same secret in both configurations. Without mercure-bundle, `HubInterface` is aliased to
+Use the same secret in both configurations. Keep `url` a literal: it is never called, and an
+`%env()%` used only there makes Symfony fail with "Environment variables ... are never used". Without mercure-bundle, `HubInterface` is aliased to
 the embedded `SwooleHub`.
 
 ## Publish and subscribe
