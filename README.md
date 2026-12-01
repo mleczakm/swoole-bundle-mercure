@@ -44,8 +44,8 @@ swoole_bundle_mercure:
 
 ### With symfony/mercure-bundle (recommended)
 
-Keep your `mercure:` configuration; the bundle replaces every hub it registers with the embedded
-one (keeping its `public_url` and JWT factory) and switches that factory to the legacy protocol.
+Keep your `mercure:` configuration (mercure-bundle 0.7+) with `protocol_version: '0.x'`; every hub
+it registers is replaced with the embedded one, keeping its `public_url`, JWT factory and cookie name.
 The Twig `mercure()` helper, the authorization cookie, `Discovery` and the Messenger `Update`
 handler all keep working:
 
@@ -55,6 +55,7 @@ mercure:
         default:
             url: 'http://localhost/.well-known/mercure'   # unused, publish() is in-process
             public_url: /.well-known/mercure                # same origin: no CORS, cookies just work
+            protocol_version: '0.x'                         # the protocol the embedded hub speaks
             jwt:
                 secret: '%env(MERCURE_JWT_SECRET)%'
                 publish: '*'

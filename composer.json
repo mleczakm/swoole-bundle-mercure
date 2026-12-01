@@ -38,7 +38,10 @@
         "phpstan/phpstan-phpunit": "^2.0",
         "phpunit/phpunit": "^11.5 || ^12.5",
         "symfony/framework-bundle": ">=7.4 <9.0",
-        "symfony/mercure-bundle": "^0.3.9 || ^0.4"
+        "symfony/mercure-bundle": "^0.7"
+    },
+    "conflict": {
+        "symfony/mercure-bundle": "<0.7"
     },
     "suggest": {
         "symfony/mercure-bundle": "Twig mercure() helper and authorization cookies; its hubs are decorated so publish() stays in-process"

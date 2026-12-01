@@ -4,29 +4,26 @@ declare(strict_types=1);
 
 namespace SwooleBundle\Mercure\DependencyInjection\Compiler;
 
+use LogicException;
 use SwooleBundle\Mercure\Hub\Broadcaster;
 use SwooleBundle\Mercure\Hub\SwooleHub;
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\DependencyInjection\Reference;
-use Symfony\Component\Mercure\FrankenPhpHub;
-use Symfony\Component\Mercure\Hub;
 use Symfony\Component\Mercure\HubInterface;
-use Symfony\Component\Mercure\Jwt\LcobucciFactory;
 use Symfony\Component\Mercure\ProtocolVersion;
 
-use function array_key_exists;
-use function is_a;
 use function is_string;
-use function str_starts_with;
-use function substr;
+use function sprintf;
 
 /**
- * Turns every hub symfony/mercure-bundle registered (tag "mercure.hub") into the embedded hub,
- * keeping its public URL and token factory, and switches that factory to the legacy protocol the
- * embedded hub speaks. The bundle's Twig mercure() helper, authorization cookie, Discovery and
- * Messenger handler then all work against it unchanged.
+ * Turns every hub symfony/mercure-bundle (0.7+) registered (tag "mercure.hub") into the embedded
+ * hub, keeping its public URL, JWT factory and cookie name. The bundle's Twig mercure() helper,
+ * authorization cookie, Discovery and Messenger handler then all work against it unchanged.
+ *
+ * The embedded hub speaks the legacy protocol, so the replaced hubs must be configured with
+ * `protocol_version: '0.x'` - otherwise their factory would mint 1.0 tokens the hub can't read.
  */
 final class MercureBundleHubPass implements CompilerPassInterface
 {
@@ -34,14 +31,13 @@ final class MercureBundleHubPass implements CompilerPassInterface
     public const string PARAMETER_COOKIE_NAME = 'swoole_bundle_mercure.cookie_name';
 
     /**
-     * Argument positions in the definitions symfony/mercure-bundle registers.
+     * Argument positions of the hub definitions mercure-bundle registers (mirroring Hub::__construct()).
      */
-    private const int REMOTE_HUB_FACTORY = 2;
-    private const int REMOTE_HUB_PUBLIC_URL = 3;
-    private const int REMOTE_HUB_URL = 0;
-    private const int FRANKENPHP_HUB_PUBLIC_URL = 0;
-    private const int FRANKENPHP_HUB_FACTORY = 1;
-    private const int LCOBUCCI_PROTOCOL_VERSION = 4;
+    private const int URL = 0;
+    private const int TOKEN_FACTORY = 2;
+    private const int PUBLIC_URL = 3;
+    private const int COOKIE_NAME = 5;
+    private const int PROTOCOL_VERSION = 6;
 
     public function process(ContainerBuilder $container): void
     {
@@ -63,36 +59,30 @@ final class MercureBundleHubPass implements CompilerPassInterface
         }
 
         foreach ($hubs as $id => $tags) {
-            $original = $container->getDefinition($id);
-            $class = $original->getClass() ?? '';
+            $arguments = $container->getDefinition($id)->getArguments();
 
-            [$publicUrl, $factory] = match (true) {
-                is_a($class, Hub::class, true) => [
-                    ($original->getArguments()[self::REMOTE_HUB_PUBLIC_URL] ?? null)
-                        ?? ($original->getArguments()[self::REMOTE_HUB_URL] ?? null),
-                    $original->getArguments()[self::REMOTE_HUB_FACTORY] ?? null,
-                ],
-                is_a($class, FrankenPhpHub::class, true) => [
-                    $original->getArguments()[self::FRANKENPHP_HUB_PUBLIC_URL] ?? null,
-                    $original->getArguments()[self::FRANKENPHP_HUB_FACTORY] ?? null,
-                ],
-                default => [null, null],
-            };
-
-            if ($publicUrl === null) {
-                // A hub class this pass doesn't know the arguments of: leave it alone.
+            $protocol = $arguments[self::PROTOCOL_VERSION] ?? null;
+            if (!$protocol instanceof ProtocolVersion) {
+                // Not a hub definition from mercure-bundle 0.7+: leave it alone.
                 continue;
             }
 
-            if ($factory instanceof Reference) {
-                $this->useLegacyProtocol($container, (string) $factory);
+            if ($protocol !== ProtocolVersion::Legacy) {
+                throw new LogicException(sprintf(
+                    'The embedded Mercure hub speaks the legacy protocol: set "protocol_version: \'0.x\'" on the '
+                    . 'mercure-bundle hub "%s", or disable swoole_bundle_mercure.replace_mercure_bundle_hubs.',
+                    $id,
+                ));
             }
 
+            $cookieName = $arguments[self::COOKIE_NAME] ?? null;
             $replacement = (new Definition(SwooleHub::class))
                 ->setArgument('$broadcaster', new Reference(Broadcaster::class))
-                ->setArgument('$publicUrl', $publicUrl)
-                ->setArgument('$tokenFactory', $factory)
-                ->setArgument('$cookieName', $container->getParameter(self::PARAMETER_COOKIE_NAME));
+                ->setArgument('$publicUrl', $arguments[self::PUBLIC_URL] ?? $arguments[self::URL] ?? '')
+                ->setArgument('$tokenFactory', $arguments[self::TOKEN_FACTORY] ?? null)
+                ->setArgument('$cookieName', is_string($cookieName)
+                    ? $cookieName
+                    : $container->getParameter(self::PARAMETER_COOKIE_NAME));
 
             foreach ($tags as $attributes) {
                 $replacement->addTag('mercure.hub', $attributes);
@@ -100,31 +90,5 @@ final class MercureBundleHubPass implements CompilerPassInterface
 
             $container->setDefinition($id, $replacement);
         }
-    }
-
-    private function useLegacyProtocol(ContainerBuilder $container, string $factoryId): void
-    {
-        // mercure-bundle wraps its factory as ".lazy.<id>" (a closure over the real one).
-        $realId = str_starts_with($factoryId, '.lazy.') ? substr($factoryId, 6) : $factoryId;
-
-        if (!$container->hasDefinition($realId)) {
-            return;
-        }
-
-        $definition = $container->getDefinition($realId);
-        $class = $definition->getClass();
-        if (!is_string($class) || !is_a($class, LcobucciFactory::class, true)) {
-            return;
-        }
-
-        $arguments = $definition->getArguments();
-        // Positional arguments before it must exist for a positional replacement.
-        for ($i = 0; $i < self::LCOBUCCI_PROTOCOL_VERSION; $i++) {
-            if (!array_key_exists($i, $arguments)) {
-                return;
-            }
-        }
-
-        $definition->setArgument(self::LCOBUCCI_PROTOCOL_VERSION, ProtocolVersion::Legacy);
     }
 }

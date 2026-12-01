@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1
+
+- symfony/mercure-bundle integration targets 0.7+: hubs are recognised by their definition shape,
+  keep their cookie name, and must be configured with `protocol_version: '0.x'` (compile-time
+  error otherwise) instead of having their JWT factory rewritten.
+
 ## 0.1.0
 
 First release: embedded Mercure hub (legacy protocol) served by the swoole-bundle HTTP workers.

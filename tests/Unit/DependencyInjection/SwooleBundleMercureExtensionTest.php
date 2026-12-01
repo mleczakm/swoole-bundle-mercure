@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace SwooleBundle\Mercure\Tests\Unit\DependencyInjection;
 
+use LogicException;
 use PHPUnit\Framework\TestCase;
 use Swoole\Http\Request;
 use Swoole\Http\Response;
@@ -65,18 +66,10 @@ final class SwooleBundleMercureExtensionTest extends TestCase
         self::assertSame('/.well-known/mercure', $hub->getPublicUrl());
     }
 
-    public function testReplacesMercureBundleHubsAndSwitchesTheirFactoryToTheLegacyProtocol(): void
+    public function testReplacesMercureBundleHubs(): void
     {
         $container = $this->container();
-        (new MercureExtension())->load([[
-            'hubs' => [
-                'default' => [
-                    'url' => 'http://localhost/.well-known/mercure',
-                    'public_url' => '/.well-known/mercure',
-                    'jwt' => ['secret' => self::SECRET, 'publish' => '*'],
-                ],
-            ],
-        ]], $container);
+        $this->loadMercureBundle($container, '0.x');
         (new SwooleBundleMercureExtension())->load([['enabled' => true, 'jwt' => ['secret' => self::SECRET]]], $container);
         $container->addCompilerPass(new MercureBundleHubPass());
         $container->addCompilerPass(new PublicHubAliasPass());
@@ -92,8 +85,39 @@ final class SwooleBundleMercureExtensionTest extends TestCase
         self::assertNotNull($factory);
         $token = $factory->create([new Grant([Grant::ACTION_SUBSCRIBE], ['/payments/1'])]);
 
-        // The hub's own verifier accepts what the bundle's factory now mints.
+        // The hub's own verifier accepts what the bundle's factory mints.
         self::assertSame(['/payments/1'], (new Authorizer(self::SECRET))->authorize($token)->subscribe);
+    }
+
+    public function testRefusesMercureBundleHubsSpeakingProtocol10(): void
+    {
+        $container = $this->container();
+        $this->loadMercureBundle($container, '1.0');
+        (new SwooleBundleMercureExtension())->load([['enabled' => true, 'jwt' => ['secret' => self::SECRET]]], $container);
+        $container->addCompilerPass(new MercureBundleHubPass());
+
+        $this->expectException(LogicException::class);
+        $this->expectExceptionMessage("protocol_version: '0.x'");
+
+        $container->compile();
+    }
+
+    private function loadMercureBundle(ContainerBuilder $container, string $protocol): void
+    {
+        (new MercureExtension())->load([[
+            'hubs' => [
+                'default' => [
+                    'url' => 'http://localhost/.well-known/mercure',
+                    'public_url' => '/.well-known/mercure',
+                    'protocol_version' => $protocol,
+                    'jwt' => [
+                        'secret' => self::SECRET,
+                        'publish' => '*',
+                        'claims' => ['iss' => 'app', 'sub' => 'app', 'client_id' => 'app'],
+                    ],
+                ],
+            ],
+        ]], $container);
     }
 
     private function container(): ContainerBuilder
