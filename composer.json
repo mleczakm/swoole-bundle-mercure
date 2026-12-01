@@ -1,0 +1,64 @@
+{
+    "name": "mleczakm/swoole-bundle-mercure",
+    "description": "An embedded Mercure hub for Symfony apps served by swoole-bundle: SSE subscribers live in the Swoole HTTP workers, updates are published in-process.",
+    "type": "symfony-bundle",
+    "license": "MIT",
+    "keywords": [
+        "swoole",
+        "openswoole",
+        "symfony",
+        "mercure",
+        "sse",
+        "server-sent-events",
+        "realtime",
+        "swoole-bundle"
+    ],
+    "authors": [
+        {
+            "name": "Michał Mleczko",
+            "email": "do@mleczki.pl"
+        }
+    ],
+    "require": {
+        "php": "^8.3",
+        "ext-swoole": "*",
+        "lcobucci/jwt": "^5.3",
+        "psr/log": "^3.0",
+        "swoole-bundle/swoole-bundle": ">0.33 <1.0",
+        "symfony/config": ">=7.4 <9.0",
+        "symfony/dependency-injection": ">=7.4 <9.0",
+        "symfony/event-dispatcher": ">=7.4 <9.0",
+        "symfony/http-kernel": ">=7.4 <9.0",
+        "symfony/mercure": "^0.6.5 || ^0.7 || ^0.8 || ^0.9 || ^0.10"
+    },
+    "require-dev": {
+        "friendsofphp/php-cs-fixer": "^3.94",
+        "phpstan/extension-installer": "^1.4",
+        "phpstan/phpstan": "^2.1",
+        "phpstan/phpstan-phpunit": "^2.0",
+        "phpunit/phpunit": "^11.5 || ^12.5",
+        "symfony/framework-bundle": ">=7.4 <9.0",
+        "symfony/mercure-bundle": "^0.3.9 || ^0.4"
+    },
+    "suggest": {
+        "symfony/mercure-bundle": "Twig mercure() helper and authorization cookies; its hubs are decorated so publish() stays in-process"
+    },
+    "autoload": {
+        "psr-4": {
+            "SwooleBundle\\Mercure\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "SwooleBundle\\Mercure\\Tests\\": "tests/"
+        }
+    },
+    "config": {
+        "allow-plugins": {
+            "phpstan/extension-installer": true
+        },
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}
