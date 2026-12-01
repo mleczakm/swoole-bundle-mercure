@@ -25,10 +25,12 @@ use Symfony\Component\DependencyInjection\Reference;
  *   path: string,
  *   jwt: array{secret: string|null, algorithm: string},
  *   anonymous: bool,
+ *   allowed_origins: list<string>,
  *   cookie_name: string,
  *   publish_endpoint: bool,
  *   heartbeat: int,
  *   history_size: int,
+ *   history_path: string|null,
  *   subscriber_buffer: int,
  *   replace_mercure_bundle_hubs: bool,
  * }
@@ -62,6 +64,7 @@ final class SwooleBundleMercureExtension extends Extension
         $container->register(Broker::class, Broker::class)
             ->setPublic(false)
             ->setArgument('$matcher', new Reference(TopicMatcher::class))
+            ->setArgument('$historyPath', $config['history_path'])
             ->setArgument('$historySize', $config['history_size'])
             ->setArgument('$logger', $logger);
 
@@ -84,6 +87,7 @@ final class SwooleBundleMercureExtension extends Extension
             ->setArgument('$broadcaster', new Reference(Broadcaster::class))
             ->setArgument('$authorizer', new Reference(Authorizer::class))
             ->setArgument('$path', $config['path'])
+            ->setArgument('$allowedOrigins', $config['allowed_origins'])
             ->setArgument('$allowAnonymous', $config['anonymous'])
             ->setArgument('$publishEndpoint', $config['publish_endpoint'])
             ->setArgument('$cookieName', $config['cookie_name'])
@@ -107,6 +111,7 @@ final class SwooleBundleMercureExtension extends Extension
             ->setArgument('$publicUrl', $config['path'])
             ->setArgument('$cookieName', $config['cookie_name']);
 
+        $container->setParameter(MercureBundleHubPass::PARAMETER_HTTP_PUBLISH, $config['publish_endpoint']);
         $container->setParameter(MercureBundleHubPass::PARAMETER_ENABLED, $config['replace_mercure_bundle_hubs']);
         $container->setParameter(MercureBundleHubPass::PARAMETER_COOKIE_NAME, $config['cookie_name']);
     }

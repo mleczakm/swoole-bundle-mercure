@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace SwooleBundle\Mercure\Hub;
 
+use SwooleBundle\Mercure\Swoole\SwooleBroadcaster;
 use Symfony\Component\Mercure\HubInterface;
 use Symfony\Component\Mercure\Jwt\TokenFactoryInterface;
 use Symfony\Component\Mercure\ProtocolVersion;
@@ -21,6 +22,7 @@ final readonly class SwooleHub implements HubInterface
         private string $publicUrl,
         private ?TokenFactoryInterface $tokenFactory = null,
         private string $cookieName = 'mercureAuthorization',
+        private ?HubInterface $remotePublisher = null,
     ) {}
 
     public function getPublicUrl(): string
@@ -35,6 +37,10 @@ final readonly class SwooleHub implements HubInterface
 
     public function publish(Update $update): string
     {
+        if ($this->remotePublisher !== null && $this->broadcaster instanceof SwooleBroadcaster && !$this->broadcaster->inWorker()) {
+            return $this->remotePublisher->publish($update);
+        }
+
         $message = Message::fromUpdate($update);
         $this->broadcaster->broadcast($message);
 

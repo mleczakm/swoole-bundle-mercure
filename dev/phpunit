@@ -1,0 +1,22 @@
+<?php
+
+declare(strict_types=1);
+
+use Composer\XdebugHandler\XdebugHandler;
+
+require dirname(__DIR__) . '/vendor/autoload.php';
+
+$launcher = new class ('MERCURE_TESTS') extends XdebugHandler {
+    protected function requiresRestart(bool $default): bool
+    {
+        return extension_loaded('xdebug');
+    }
+};
+$launcher->check();
+
+if (extension_loaded('xdebug')) {
+    fwrite(STDERR, "Cannot start the Swoole tests with Xdebug loaded.\n");
+    exit(1);
+}
+
+require dirname(__DIR__) . '/vendor/phpunit/phpunit/phpunit';

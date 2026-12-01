@@ -20,6 +20,7 @@ use Throwable;
 
 use function array_values;
 use function ctype_digit;
+use function in_array;
 use function is_array;
 use function is_string;
 use function str_starts_with;
@@ -39,6 +40,7 @@ final readonly class HubRequestHandler implements RequestHandler
     private LoggerInterface $logger;
 
     /**
+     * @param list<string> $allowedOrigins exact origins allowed to read the stream with credentials
      * @param positive-int $subscriberCapacity
      */
     public function __construct(
@@ -53,6 +55,7 @@ final readonly class HubRequestHandler implements RequestHandler
         private int|float $heartbeatSeconds = 15,
         private int $subscriberCapacity = 64,
         ?LoggerInterface $logger = null,
+        private array $allowedOrigins = [],
     ) {
         $this->logger = $logger ?? new NullLogger();
     }
@@ -66,6 +69,24 @@ final readonly class HubRequestHandler implements RequestHandler
             $this->decorated->handle($request, $response);
 
             return;
+        }
+
+        $origin = $request->header['origin'] ?? null;
+        if ($this->allowedOrigins !== []) {
+            $response->header('Vary', 'Origin');
+        }
+        if (is_string($origin) && in_array($origin, $this->allowedOrigins, true)) {
+            $response->header('Access-Control-Allow-Origin', $origin);
+            $response->header('Access-Control-Allow-Credentials', 'true');
+            $response->header('Access-Control-Expose-Headers', 'Last-Event-ID');
+            if (($server['request_method'] ?? '') === 'OPTIONS') {
+                $response->header('Access-Control-Allow-Methods', $this->publishEndpoint ? 'GET, POST' : 'GET');
+                $response->header('Access-Control-Allow-Headers', 'Authorization, Content-Type, Last-Event-ID');
+                $response->status(204);
+                $response->end();
+
+                return;
+            }
         }
 
         try {

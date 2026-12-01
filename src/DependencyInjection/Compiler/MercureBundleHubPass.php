@@ -27,6 +27,7 @@ use function sprintf;
  */
 final class MercureBundleHubPass implements CompilerPassInterface
 {
+    public const string PARAMETER_HTTP_PUBLISH = 'swoole_bundle_mercure.publish_endpoint';
     public const string PARAMETER_ENABLED = 'swoole_bundle_mercure.replace_mercure_bundle_hubs';
     public const string PARAMETER_COOKIE_NAME = 'swoole_bundle_mercure.cookie_name';
 
@@ -83,6 +84,14 @@ final class MercureBundleHubPass implements CompilerPassInterface
                 ->setArgument('$cookieName', is_string($cookieName)
                     ? $cookieName
                     : $container->getParameter(self::PARAMETER_COOKIE_NAME));
+
+            if ($container->getParameter(self::PARAMETER_HTTP_PUBLISH)) {
+                $remoteId = $id . '.remote_publisher';
+                $remote = clone $container->getDefinition($id);
+                $remote->clearTags()->setPublic(false);
+                $container->setDefinition($remoteId, $remote);
+                $replacement->setArgument('$remotePublisher', new Reference($remoteId));
+            }
 
             foreach ($tags as $attributes) {
                 $replacement->addTag('mercure.hub', $attributes);

@@ -46,8 +46,16 @@ final class SwooleBroadcaster implements Broadcaster
         $this->server = $server;
     }
 
+    public function inWorker(): bool
+    {
+        $workerId = $this->server?->worker_id;
+
+        return is_int($workerId) && $workerId >= 0;
+    }
+
     public function broadcast(Message $message): void
     {
+        $this->broker->recordPublication($message);
         $server = $this->server;
         $workerId = $server?->worker_id;
 

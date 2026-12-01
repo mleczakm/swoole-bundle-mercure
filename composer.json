@@ -29,9 +29,10 @@
         "symfony/dependency-injection": ">=7.4 <9.0",
         "symfony/event-dispatcher": ">=7.4 <9.0",
         "symfony/http-kernel": ">=7.4 <9.0",
-        "symfony/mercure": "^0.6.5 || ^0.7 || ^0.8 || ^0.9 || ^0.10"
+        "symfony/mercure": "^0.10"
     },
     "require-dev": {
+        "composer/xdebug-handler": "^3.0",
         "friendsofphp/php-cs-fixer": "^3.94",
         "phpstan/extension-installer": "^1.4",
         "phpstan/phpstan": "^2.1",
@@ -44,12 +45,16 @@
         "symfony/mercure-bundle": "<0.7"
     },
     "suggest": {
+        "ext-pdo_sqlite": "Persistent event replay when history_path is configured",
         "symfony/mercure-bundle": "Twig mercure() helper and authorization cookies; its hubs are decorated so publish() stays in-process"
     },
     "autoload": {
         "psr-4": {
             "SwooleBundle\\Mercure\\": "src/"
         }
+    },
+    "scripts": {
+        "test": "@php dev/phpunit"
     },
     "autoload-dev": {
         "psr-4": {

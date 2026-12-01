@@ -47,6 +47,19 @@ final class HubRequestHandlerTest extends TestCase
         self::assertStringContainsString('kernel', $response);
     }
 
+    public function testPreflightOnlyGrantsConfiguredOrigin(): void
+    {
+        foreach (['https://client.example' => 204, 'https://other.example' => 405] as $origin => $expected) {
+            $response = $this->scenario(static fn(int $port): string => self::request($port, "OPTIONS /.well-known/mercure HTTP/1.1\r\nHost: t\r\nOrigin: {$origin}\r\nConnection: close\r\n\r\n"));
+            self::assertStringStartsWith("HTTP/1.1 {$expected}", $response);
+            if ($expected === 204) {
+                self::assertStringContainsStringIgnoringCase("Access-Control-Allow-Origin: {$origin}", $response);
+            } else {
+                self::assertStringNotContainsStringIgnoringCase('Access-Control-Allow-Origin:', $response);
+            }
+        }
+    }
+
     public function testRejectsSubscriptionWithoutTopic(): void
     {
         $response = $this->scenario(static fn(int $port): string => self::request($port, "GET /.well-known/mercure HTTP/1.1\r\nHost: t\r\n\r\n"));
@@ -188,6 +201,7 @@ final class HubRequestHandlerTest extends TestCase
                 new Authorizer(self::SECRET),
                 publishEndpoint: $publishEndpoint,
                 heartbeatSeconds: $heartbeat,
+                allowedOrigins: ['https://client.example'],
             );
 
             $server = new Server('127.0.0.1', 0);

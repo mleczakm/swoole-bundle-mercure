@@ -33,7 +33,7 @@ jobs:
         run: composer update --prefer-dist --no-progress --no-interaction
 
       - name: Run PHPUnit
-        run: vendor/bin/phpunit
+        run: composer test
 
   static-analysis:
     name: PHPStan

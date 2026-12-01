@@ -28,6 +28,8 @@ final class Broker
     /** @var list<Message> */
     private array $history = [];
 
+    private readonly ?SqliteHistory $disk;
+
     private readonly LoggerInterface $logger;
 
     /**
@@ -37,13 +39,20 @@ final class Broker
         private readonly TopicMatcher $matcher = new TopicMatcher(),
         private readonly int $historySize = 100,
         ?LoggerInterface $logger = null,
+        ?string $historyPath = null,
     ) {
+        $this->disk = $historyPath !== null && $historySize > 0 ? new SqliteHistory($historyPath, $historySize) : null;
         $this->logger = $logger ?? new NullLogger();
+    }
+
+    public function recordPublication(Message $message): void
+    {
+        $this->disk?->append($message);
     }
 
     public function dispatch(Message $message): void
     {
-        if ($this->historySize > 0) {
+        if ($this->disk === null && $this->historySize > 0) {
             $this->history[] = $message;
             if (count($this->history) > $this->historySize) {
                 array_shift($this->history);
@@ -83,6 +92,10 @@ final class Broker
      */
     public function since(string $lastEventId): ?array
     {
+        if ($this->disk !== null) {
+            return $this->disk->since($lastEventId);
+        }
+
         foreach ($this->history as $index => $message) {
             if ($message->id === $lastEventId) {
                 return array_slice($this->history, $index + 1);
@@ -94,6 +107,10 @@ final class Broker
 
     public function lastEventId(): ?string
     {
+        if ($this->disk !== null) {
+            return $this->disk->lastId();
+        }
+
         $last = $this->history[count($this->history) - 1] ?? null;
 
         return $last?->id;

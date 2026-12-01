@@ -35,6 +35,7 @@ swoole_bundle_mercure:
     jwt:
         secret: '%env(MERCURE_JWT_SECRET)%'   # verifies subscriber (and publisher) JWTs
         algorithm: hmac.sha256           # hmac.sha256 | hmac.sha384 | hmac.sha512
+    allowed_origins: []                  # exact additional browser origins allowed to use credentials
     anonymous: true                      # subscribers without a JWT get public updates only
     heartbeat: 15                        # seconds between keep-alive comments
     history_size: 100                    # per-worker replay buffer for Last-Event-ID
@@ -61,7 +62,7 @@ mercure:
                 publish: '*'
 ```
 
-Use the same secret in both configurations. Keep `url` a literal: it is never called, and an
+For HMAC, use the same secret in both configurations. For RSA, configure the publisher with its private signing key and the embedded verifier with the PEM public key in `jwt.secret`. Both sides must select the same algorithm (`rsa.sha256`, `rsa.sha384`, or `rsa.sha512`). When HTTP publishing is disabled, keep `url` a literal: it is never called, and an
 `%env()%` used only there makes Symfony fail with "Environment variables ... are never used". Without mercure-bundle, `HubInterface` is aliased to
 the embedded `SwooleHub`.
 
@@ -97,20 +98,24 @@ cookie, or the `authorization` query parameter) lists a matching selector under
 - **Heartbeat:** an idle stream gets a `:` comment every `heartbeat` seconds, which keeps proxies
   from timing it out and detects vanished clients. Responses carry `X-Accel-Buffering: no`.
 
-## Limitations
+## Protocol support
 
 - Legacy (pre-1.0) Mercure protocol: `topic` query parameters, the `mercure` JWT claim, the
   `mercureAuthorization` cookie. The 1.0 protocol (`match` parameters, `authorization_details`)
   is not implemented yet.
-- HMAC-signed JWTs only. No subscriptions API, no subscription events, no CORS handling (serve the
-  hub on the application's origin).
-- History lives in memory and is lost on restart. An unknown `Last-Event-ID` replays nothing.
-- `publish()` outside the server process (a console command, cron) reaches no subscriber: dispatch a
-  Messenger message handled inside the server, or enable `publish_endpoint` and POST to the hub.
+- No subscriptions API or subscription events.
+
+## Deployment
+
+- For restart-safe replay, set `history_path` to a writable SQLite file on a persistent volume and install `pdo_sqlite`. All workers read the same bounded history. A cursor older than the retention window requires an application refresh.
+- To publish from cron or CLI, enable `publish_endpoint` and set the mercure-bundle `url` to the reachable internal hub URL. The same `HubInterface::publish()` call then uses the configured publisher JWT and HTTP client outside Swoole workers.
 - Updates are delivered when `publish()` is called. Publish after your transaction commits (e.g.
   from a message dispatched with `DispatchAfterCurrentBusStamp`) so subscribers that re-fetch see
   the new state.
-- Swoole and Xdebug together crash coroutine servers; run the test suite with Xdebug unloaded.
+
+## Running tests
+
+Run `composer test`. The launcher unloads Xdebug for the test process automatically, including when Xdebug is installed with its mode set to off.
 
 ## License
 

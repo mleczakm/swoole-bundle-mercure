@@ -11,6 +11,7 @@ use Lcobucci\JWT\Signer\Hmac\Sha256;
 use Lcobucci\JWT\Signer\Hmac\Sha384;
 use Lcobucci\JWT\Signer\Hmac\Sha512;
 use Lcobucci\JWT\Signer\Key\InMemory;
+use Lcobucci\JWT\Signer\Rsa;
 use Lcobucci\JWT\Token\Parser;
 use Lcobucci\JWT\UnencryptedToken;
 use Lcobucci\JWT\Validation\Constraint\LooseValidAt;
@@ -24,12 +25,12 @@ use function is_array;
 use function is_string;
 
 /**
- * Verifies the HMAC-signed JWTs of the Mercure protocol and reads their "mercure" claim
+ * Verifies the signed JWTs of the Mercure protocol and reads their "mercure" claim
  * ({"subscribe": [...], "publish": [...]}).
  */
 final readonly class Authorizer
 {
-    public const array ALGORITHMS = ['hmac.sha256', 'hmac.sha384', 'hmac.sha512'];
+    public const array ALGORITHMS = ['hmac.sha256', 'hmac.sha384', 'hmac.sha512', 'rsa.sha256', 'rsa.sha384', 'rsa.sha512'];
 
     private ?SignedWith $signedWith;
 
@@ -93,6 +94,9 @@ final readonly class Authorizer
             'hmac.sha256' => new Sha256(),
             'hmac.sha384' => new Sha384(),
             'hmac.sha512' => new Sha512(),
+            'rsa.sha256' => new Rsa\Sha256(),
+            'rsa.sha384' => new Rsa\Sha384(),
+            'rsa.sha512' => new Rsa\Sha512(),
             default => throw new InvalidArgumentException("Unsupported JWT algorithm \"{$algorithm}\"."),
         };
     }
