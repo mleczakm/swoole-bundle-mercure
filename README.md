@@ -102,7 +102,10 @@ cookie, or the `authorization` query parameter) lists a matching selector under
 To switch from legacy mode, set `protocol_version: '1.0'` on both the embedded hub and the
 mercure-bundle hub. Use the same HTTPS URL for the embedded hub's `resource` and the Symfony
 hub's `public_url`. The hub uses it as the token audience and as the base for relative URL patterns.
-Serve the endpoint through HTTPS, including when a reverse proxy terminates TLS.
+Serve the endpoint through HTTPS, including when a reverse proxy terminates TLS. Plain HTTP is
+accepted only for `localhost`, `127.0.0.1`, `[::1]` and `*.localhost` resources, so development
+servers and test suites can use 1.0 mode too (name the cookie without the `__Secure-` prefix there:
+browsers drop prefixed cookies over HTTP, so set `cookie_name: mercure_access_token` on both hubs).
 
 ```yaml
 swoole_bundle_mercure:

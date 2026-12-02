@@ -13,6 +13,7 @@ use function count;
 use function preg_match;
 use function preg_replace_callback;
 use function rawurldecode;
+use function str_ends_with;
 use function str_starts_with;
 use function strlen;
 use function strtolower;
@@ -28,10 +29,12 @@ final readonly class ProtocolV1
     public function __construct(public string $resource, public string $issuer)
     {
         $baseUrl = Url::parse($resource);
-        if ($baseUrl === null || $baseUrl->getScheme() !== 'https' || $baseUrl->getAsciiHost() === null
+        if ($baseUrl === null || !self::secureOrigin($baseUrl)
             || $baseUrl->getUsername() !== null || $baseUrl->getPassword() !== null
             || $baseUrl->getFragment() !== null || $issuer === '') {
-            throw new InvalidArgumentException('Mercure 1.0 requires an HTTPS resource URL and a trusted issuer.');
+            throw new InvalidArgumentException(
+                'Mercure 1.0 requires an HTTPS resource URL (plain HTTP only for localhost) and a trusted issuer.',
+            );
         }
         $this->baseUrl = $baseUrl;
     }
@@ -139,6 +142,24 @@ final readonly class ProtocolV1
         if (preg_match('//u', $message->data) !== 1 || ($message->retry !== null && $message->retry < 0)) {
             throw new InvalidArgumentException('Invalid Mercure publication.');
         }
+    }
+
+    /**
+     * HTTPS, or plain HTTP on a loopback host so development servers and tests can use 1.0 mode.
+     */
+    private static function secureOrigin(Url $url): bool
+    {
+        $host = $url->getAsciiHost();
+        if ($host === null) {
+            return false;
+        }
+
+        return match ($url->getScheme()) {
+            'https' => true,
+            'http' => $host === 'localhost' || $host === '127.0.0.1' || $host === '[::1]'
+                || str_ends_with($host, '.localhost'),
+            default => false,
+        };
     }
 
     private static function validText(string $value): bool

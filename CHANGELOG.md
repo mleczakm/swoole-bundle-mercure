@@ -1,7 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
+**Breaking:** replay no longer uses a per-worker in-memory buffer. `Last-Event-ID` replay now needs
+`history_pool` and `history_lock_factory` (see the README); without them nothing is replayed.
+`symfony/mercure` ^0.10 is required, and `symfony/lock`, `psr/cache` are new dependencies.
+
+- Accept a plain-HTTP `resource` for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`,
+  `*.localhost`) so development servers and test suites can run Mercure 1.0 mode.
 - Add Mercure 1.0 mode with OAuth access tokens, exact and URL Pattern matchers, protected resource metadata and replay cursors.
 - Retain event history only when the application provides a PSR-6 pool and a Symfony Lock factory.
 - Support credentialed CORS, asymmetric JWT verification, and HTTP publishing from CLI processes.
