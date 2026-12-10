@@ -1,111 +1,182 @@
-# swoole-bundle-mercure
+# Swoole Bundle Mercure
 
-An embedded [Mercure](https://mercure.rocks) hub for Symfony applications served by
-[swoole-bundle](https://github.com/swoole-bundle/swoole-bundle). Server-Sent Events subscribers are
-held by the Swoole HTTP workers themselves, and `HubInterface::publish()` is an in-process call:
-no separate hub to deploy, no HTTP round-trip and no publisher JWT for your own updates.
+Serve real-time updates from your Symfony application with an embedded
+[Mercure](https://mercure.rocks) hub. Publish an order status change from PHP and
+a browser receives it over Server-Sent Events (SSE). The hub runs in
+[swoole-bundle](https://github.com/symfony-swoole/swoole-bundle)'s HTTP workers,
+so you can deploy the app and hub together.
 
-Requires PHP 8.3+, ext-swoole, Symfony 7.4/8.x, swoole-bundle with coroutines enabled, and
-`symfony/mercure` 0.10+.
+Requires PHP 8.3 or newer, `ext-swoole`, Symfony 7.4 or 8.x,
+`swoole-bundle/swoole-bundle` with coroutines enabled, and `symfony/mercure` 0.10+.
 
-## Why not a controller returning a StreamedResponse?
+## Quick start with a public update
 
-In coroutine mode every request coroutine of the Symfony kernel takes its own instances of
-pooled services (entity managers, DBAL connections, ...). An SSE connection lives for minutes,
-so a handful of open tabs would hold the pools and starve normal requests. This bundle serves the
-hub endpoint as a swoole-bundle `RequestHandler` decorator *outside* the kernel: a subscription is
-one coroutine and one bounded channel, nothing else.
-
-## Install
+In a Symfony app already running on swoole-bundle, install the integration.
 
 ```bash
 composer require mleczakm/swoole-bundle-mercure
 ```
 
+Add the bundle to the array in `config/bundles.php`.
+
 ```php
-// config/bundles.php
 SwooleBundle\Mercure\SwooleBundleMercureBundle::class => ['all' => true],
 ```
 
+Add `config/packages/swoole_bundle_mercure.yaml`. Keep the coroutine setting in
+your existing Swoole configuration if it is already set there.
+
 ```yaml
-# config/packages/swoole_bundle_mercure.yaml
+swoole:
+    platform:
+        coroutines:
+            enabled: true
+
 swoole_bundle_mercure:
     enabled: true
-    path: /.well-known/mercure          # default
-    jwt:
-        secret: '%env(MERCURE_JWT_SECRET)%'   # verifies subscriber (and publisher) JWTs
-        algorithm: hmac.sha256           # hmac.sha256 | hmac.sha384 | hmac.sha512
-    allowed_origins: []                  # exact additional browser origins allowed to use credentials
-    anonymous: true                      # subscribers without a JWT get public updates only
-    heartbeat: 15                        # seconds between keep-alive comments
-    subscriber_buffer: 64                # queued updates before a slow client is dropped
-    publish_endpoint: false              # accept POSTed updates (publisher JWT) from other processes
 ```
 
-### With symfony/mercure-bundle (recommended)
+The embedded hub serves `/.well-known/mercure` and accepts public subscriptions
+by default. If your app already uses Symfony MercureBundle, also follow the
+[hub configuration below](#private-updates-and-symfony-mercurebundle).
 
-Set the same protocol version in the embedded hub and in mercure-bundle 0.7+. The hub keeps the
-public URL and JWT factory from mercure-bundle. Set custom cookie names in both configurations.
-The Twig `mercure()` helper, the authorization cookie, `Discovery` and the Messenger `Update`
-handler all keep working:
+Add this controller in `src/Controller/MercureDemoController.php`
+with attribute routes enabled. The demo route is available only in the `dev`
+environment and publishes a fixed sample payload.
+
+```php
+<?php
+
+namespace App\Controller;
+
+use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
+use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\Mercure\HubInterface;
+use Symfony\Component\Mercure\Update;
+use Symfony\Component\Routing\Attribute\Route;
+
+final class MercureDemoController extends AbstractController
+{
+    #[Route('/mercure-demo', methods: ['POST'], env: 'dev')]
+    public function __invoke(HubInterface $hub): JsonResponse
+    {
+        $id = $hub->publish(new Update('/demo/orders/42', '{"status":"shipped"}'));
+
+        return new JsonResponse(['id' => $id]);
+    }
+}
+```
+
+Start the server with `APP_ENV=dev php bin/console swoole:server:run --host=127.0.0.1 --port=9501`.
+Open a subscription in one terminal and leave it running.
+
+```bash
+curl -N --get --data-urlencode 'topic=/demo/orders/42' \
+  http://127.0.0.1:9501/.well-known/mercure
+```
+
+Publish from another terminal. The subscription should print
+`data: {"status":"shipped"}`.
+
+```bash
+curl -X POST http://127.0.0.1:9501/mercure-demo
+```
+
+A page on the same origin can subscribe to that topic with the browser's
+`EventSource` API.
+
+```js
+const url = new URL('/.well-known/mercure', window.location.origin);
+url.searchParams.set('topic', '/demo/orders/42');
+
+const source = new EventSource(url);
+source.onmessage = ({ data }) => console.log(JSON.parse(data).status);
+```
+
+## Private updates and Symfony MercureBundle
+
+Install `symfony/mercure-bundle` 0.7+ for its Twig `mercure()` helper,
+authorization cookies, discovery links, and Messenger update handler. The embedded
+hub reuses the configured public URL and JWT factory. The example uses Mercure
+legacy mode (`0.x`) with a shared HMAC signing secret.
 
 ```yaml
+swoole_bundle_mercure:
+    enabled: true
+    protocol_version: '0.x'
+    jwt:
+        secret: '%env(MERCURE_JWT_SECRET)%'
+
 mercure:
     hubs:
         default:
-            url: 'http://localhost/.well-known/mercure'   # unused, publish() is in-process
-            public_url: /.well-known/mercure                # same origin: no CORS, cookies just work
-            protocol_version: '0.x'                         # match swoole_bundle_mercure.protocol_version
+            url: 'http://localhost:9501/.well-known/mercure'
+            public_url: '/.well-known/mercure'
+            protocol_version: '0.x'
             jwt:
                 secret: '%env(MERCURE_JWT_SECRET)%'
                 publish: '*'
 ```
 
-For HMAC, use the same secret in both configurations. For RSA, configure the publisher with its private signing key and the embedded verifier with the PEM public key in `jwt.secret`. Both sides must select the same algorithm (`rsa.sha256`, `rsa.sha384`, or `rsa.sha512`). When HTTP publishing is disabled, keep `url` a literal: it is never called, and an
-`%env()%` used only there makes Symfony fail with "Environment variables ... are never used". Without mercure-bundle, `HubInterface` is aliased to
-the embedded `SwooleHub`.
+Set `MERCURE_JWT_SECRET` to a random secret of at least 32 bytes. Keep `url`
+literal when HTTP publishing is disabled (the default). Symfony can report an
+unused environment variable if its only reference is in that setting. If you
+use a custom cookie name, set it in both configurations.
 
-## Publish and subscribe
+In a controller or handler, publish with `private: true`.
 
 ```php
-$hub->publish(new Update('/payments/'.$payment->getId(), '{"status":"paid"}', private: true));
+$hub->publish(new Update('/orders/42', '{"status":"shipped"}', private: true));
 ```
 
+After checking that the current user can view the order, render the subscription
+URL and authorize that topic with the Twig helper.
+
 ```twig
-<div data-hub="{{ mercure('/payments/' ~ payment.id, {subscribe: '/payments/' ~ payment.id}) }}">
+<div id="order-status"
+     data-hub="{{ mercure('/orders/42', {subscribe: '/orders/42'}) }}"></div>
 ```
 
 ```js
-const source = new EventSource(element.dataset.hub);
-source.onmessage = (event) => { /* ... */ };
+const status = document.querySelector('#order-status');
+const source = new EventSource(status.dataset.hub);
+source.onmessage = ({ data }) => {
+    status.textContent = JSON.parse(data).status;
+};
 ```
 
-Legacy topic selectors may be `*`, exact topics or RFC 6570 URI templates (`/books/{id}`). Private
-updates in legacy mode reach a subscriber only when its JWT (`Authorization: Bearer`, the `mercureAuthorization`
-cookie, or the `authorization` query parameter) lists a matching selector under
-`mercure.subscribe`.
+In legacy mode, private updates require a JWT with a matching `mercure.subscribe`
+selector. Selectors can be exact topics, URI templates such as `/orders/{id}`,
+or `*`. Clients can send the JWT in a Bearer header, the `mercureAuthorization`
+cookie, or the `authorization` query parameter. For legacy RSA signing, configure
+Symfony with the private signing key and set the embedded hub's `jwt.secret` to
+the PEM public key. Both use the same algorithm (`rsa.sha256`, `rsa.sha384`, or
+`rsa.sha512`).
 
-## How it works
+## How it runs
 
-- **Workers:** the publishing HTTP worker dispatches to its own subscribers and pipes the update to
-  every other HTTP worker with `Server::sendMessage()`. Updates published from task workers
-  (Messenger on `swoole://task`) are piped to all HTTP workers.
-- **Lifecycle:** the pipe callback is registered by a server configurator before fork; on worker
-  stop/exit every stream is closed so a reload never waits for `max_wait_time`.
-- **Back-pressure:** each subscriber has a bounded queue; a client that cannot keep up is
-  disconnected. Clients can request replay on reconnect when the application configures a history pool.
-- **Heartbeat:** an idle stream gets a `:` comment every `heartbeat` seconds, which keeps proxies
-  from timing it out and detects vanished clients. Responses carry `X-Accel-Buffering: no`.
+- `HubInterface::publish()` inside a Swoole worker uses the embedded hub in-process.
+  Updates are forwarded to subscribers in other HTTP workers, including when a
+  task worker publishes.
+- The subscription endpoint runs outside the Symfony kernel so idle streams
+  avoid occupying pooled application services. Worker shutdown closes streams.
+- The default heartbeat sends an SSE comment every 15 seconds. Each subscriber
+  gets a 64-update queue and is disconnected if it falls behind. Configure a
+  history pool below to let clients request replay after reconnecting.
+- Use `path` to change the endpoint, `anonymous: false` to require credentials,
+  and `allowed_origins` to allow exact additional browser origins. Cross-origin
+  browser subscriptions using cookies need `EventSource` with
+  `{ withCredentials: true }`.
 
 ## Mercure 1.0
 
 To switch from legacy mode, set `protocol_version: '1.0'` on both the embedded hub and the
 mercure-bundle hub. Use the same HTTPS URL for the embedded hub's `resource` and the Symfony
 hub's `public_url`. The hub uses it as the token audience and as the base for relative URL patterns.
-Serve the endpoint through HTTPS, including when a reverse proxy terminates TLS. Plain HTTP is
-accepted only for `localhost`, `127.0.0.1`, `[::1]` and `*.localhost` resources, so development
-servers and test suites can use 1.0 mode too (name the cookie without the `__Secure-` prefix there:
-browsers drop prefixed cookies over HTTP, so set `cookie_name: mercure_access_token` on both hubs).
+Use HTTPS in production, including when a reverse proxy terminates TLS. For local
+development, the resource may use plain HTTP on `localhost`, `127.0.0.1`, `[::1]`
+or `*.localhost`. For HTTP development with cookies, set
+`cookie_name: mercure_access_token` on both hubs.
 
 ```yaml
 swoole_bundle_mercure:
@@ -171,9 +242,7 @@ detect that they need to fetch their current resource state.
 ## Deployment
 
 - To publish from cron or CLI, enable `publish_endpoint` and set the mercure-bundle `url` to the reachable internal hub URL. The same `HubInterface::publish()` call then uses the configured publisher JWT and HTTP client outside Swoole workers.
-- Updates are delivered when `publish()` is called. Publish after your transaction commits (e.g.
-  from a message dispatched with `DispatchAfterCurrentBusStamp`) so subscribers that re-fetch see
-  the new state.
+- Publish after your database transaction commits so subscribers that fetch the resource see its new state.
 
 ## Running tests
 
